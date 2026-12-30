@@ -12,11 +12,14 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -57,12 +60,36 @@ fun EditorScreen(vm: OcrViewModel = viewModel()) {
             Text(vm.status)
             if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
 
-            Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+            // Le zoom est conservé après une modification, réinitialisé au changement de page
+            val key = Triple(vm.page, bitmap?.width, bitmap?.height)
+            var scale by remember(key) { mutableStateOf(1f) }
+            var offset by remember(key) { mutableStateOf(Offset.Zero) }
+            Box(
+                Modifier.fillMaxWidth().weight(1f).clipToBounds().pointerInput(key) {
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        val next = (scale * zoom).coerceIn(1f, 8f)
+                        val factor = next / scale
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val moved = offset * factor + (centroid - center) * (1f - factor) + pan
+                        val maxX = size.width * (next - 1f) / 2f
+                        val maxY = size.height * (next - 1f) / 2f
+                        offset = Offset(moved.x.coerceIn(-maxX, maxX), moved.y.coerceIn(-maxY, maxY))
+                        scale = next
+                    }
+                },
+                contentAlignment = Alignment.Center
+            ) {
                 if (bitmap != null) Image(
                     bitmap.asImageBitmap(),
                     contentDescription = "Document",
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
                         .aspectRatio(bitmap.width.toFloat() / bitmap.height)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
                         .pointerInput(bitmap) {
                             detectTapGestures { tap ->
                                 val ratio = bitmap.width.toFloat() / size.width
@@ -70,6 +97,10 @@ fun EditorScreen(vm: OcrViewModel = viewModel()) {
                             }
                         }
                 )
+                if (scale > 1f) FilledTonalButton(
+                    onClick = { scale = 1f; offset = Offset.Zero },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) { Text("Ajuster") }
             }
 
             if (vm.isPdf && bitmap != null) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
