@@ -82,32 +82,5 @@ fun EditorScreen(vm: OcrViewModel = viewModel()) {
         }
     }
 
-    if (selected >= 0) EditDialog(
-        initial = vm.editOf(selected),
-        onApply = { vm.apply(selected, it); selected = -1 },
-        onUndo = { vm.undo(selected); selected = -1 },
-        onDismiss = { selected = -1 }
-    )
-}
-
-@Composable
-fun EditDialog(initial: Edit, onApply: (Edit) -> Unit, onUndo: () -> Unit, onDismiss: () -> Unit) {
-    var edit by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Modifier la ligne") },
-        text = {
-            Column {
-                OutlinedTextField(edit.text, { edit = edit.copy(text = it) })
-                Row {
-                    listOf("Sans", "Serif", "Mono").forEachIndexed { i, name ->
-                        FilterChip(edit.font == i, { edit = edit.copy(font = i) }, { Text(name) })
-                    }
-                }
-                FilterChip(edit.bold, { edit = edit.copy(bold = !edit.bold) }, { Text("Gras") })
-            }
-        },
-        confirmButton = { TextButton({ onApply(edit) }) { Text("Appliquer") } },
-        dismissButton = { TextButton(onUndo) { Text("Rétablir l’original") } }
-    )
+    if (selected >= 0) EditDialog(vm, selected) { selected = -1 }
 }

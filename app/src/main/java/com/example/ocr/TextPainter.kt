@@ -4,10 +4,17 @@ import android.graphics.*
 import kotlin.math.abs
 
 data class Line(val text: String, val box: Rect)
-data class Edit(val text: String, val font: Int, val bold: Boolean)
+data class Edit(
+    val text: String, val font: String = Fonts.DEFAULT,
+    val bold: Boolean = false, val italic: Boolean = false,
+    val size: Float = 0f, val color: Int? = null
+)
 
 /** Efface chaque ligne modifiée avec la couleur du fond puis la redessine. */
-fun paintEdits(source: Bitmap, lines: List<Line>, edits: Map<Int, Edit>): Bitmap {
+fun paintEdits(
+    source: Bitmap, lines: List<Line>, edits: Map<Int, Edit>,
+    pxPerPoint: Float, typeface: (Edit) -> Typeface
+): Bitmap {
     val out = source.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = Canvas(out)
     for ((index, edit) in edits) {
@@ -39,8 +46,7 @@ fun paintEdits(source: Bitmap, lines: List<Line>, edits: Map<Int, Edit>): Bitmap
         paint.color = background
         canvas.drawRect(box, paint)
 
-        val family = listOf(Typeface.SANS_SERIF, Typeface.SERIF, Typeface.MONOSPACE)[edit.font]
-        paint.typeface = Typeface.create(family, if (edit.bold) Typeface.BOLD else Typeface.NORMAL)
+        paint.typeface = typeface(edit)
         paint.color = color
         paint.textSize = 100f
         val bounds = Rect()
@@ -48,7 +54,13 @@ fun paintEdits(source: Bitmap, lines: List<Line>, edits: Map<Int, Edit>): Bitmap
         val ratio = line.box.height() / bounds.height().coerceAtLeast(1).toFloat()
         paint.textSize = 100f * ratio
         val width = paint.measureText(line.text).coerceAtLeast(1f)
-        paint.textScaleX = (line.box.width() / width).coerceIn(0.6f, 1.5f)
+        if (edit.size == 0f) {
+            paint.textScaleX = (line.box.width() / width).coerceIn(0.8f, 1.25f)
+        } else {
+            paint.textSize = edit.size * pxPerPoint
+        }
+        paint.color = edit.color ?: color
+        paint.textSkewX = if (edit.italic) -0.25f else 0f
         canvas.drawText(edit.text, line.box.left.toFloat(), line.box.top - bounds.top * ratio, paint)
     }
     return out

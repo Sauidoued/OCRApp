@@ -83,7 +83,10 @@ class OcrViewModel(private val app: Application) : AndroidViewModel(app) {
         val bitmap = withContext(Dispatchers.IO) {
             withPdf { pdf ->
                 pageCount = pdf.pageCount
-                pdf.openPage(index).use { render(it) }
+                pdf.openPage(index).use {
+                    pxPerPoint = 2000f / maxOf(it.width, it.height)
+                    render(it)
+                }
             }
         }
         page = index
@@ -92,6 +95,7 @@ class OcrViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun show(bitmap: Bitmap) {
         original = bitmap
+        if (!isPdf) pxPerPoint = maxOf(bitmap.width, bitmap.height) / 842f
         val found = lines[page] ?: recognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
             .textBlocks.flatMap { it.lines }
             .mapNotNull { l -> l.boundingBox?.let { Line(l.text, it) } }
@@ -102,14 +106,35 @@ class OcrViewModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun refresh() {
         val source = original ?: return
         preview = withContext(Dispatchers.Default) {
-            paintEdits(source, lines[page].orEmpty(), edits[page].orEmpty())
+            paintEdits(source, lines[page].orEmpty(), edits[page].orEmpty(), pxPerPoint, ::typeface)
         }
         status = if (pageText.isBlank()) "Aucun texte détecté" else "Touchez une ligne pour la modifier"
     }
 
     fun lineAt(x: Int, y: Int) = lines[page].orEmpty().indexOfFirst { it.box.contains(x, y) }
 
-    fun editOf(index: Int) = edits[page]?.get(index) ?: Edit(lines[page]!![index].text, 0, false)
+    fun editOf(index: Int) = edits[page]?.get(index) ?: Edit(lines[page]!![index].text)
+
+    fun fontNames() = Fonts.names(app)
+
+    fun importFont(uri: Uri): String? = try {
+        val name = app.contentResolver.query(uri, null, null, null, null)!!.use {
+            it.moveToFirst()
+            it.getString(it.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME))
+        }.replace('/', '_')
+        require(name.endsWith(".ttf", true) || name.endsWith(".otf", true))
+        app.contentResolver.openInputStream(uri)!!.use { input ->
+            File(Fonts.folder(app), name).outputStream().use { input.copyTo(it) }
+        }
+        name
+    } catch (e: Exception) {
+        status = "Police non importée : choisissez un fichier .ttf ou .otf"
+        null
+    }
+
+    // PDF : échelle réelle. Image : on suppose une page dont le grand côté fait 842 pt (A4).
+    private var pxPerPoint = 1f
+    private fun typeface(edit: Edit) = Fonts.load(app, edit.font, edit.bold)
 
     fun apply(index: Int, edit: Edit) = task {
         edits.getOrPut(page) { mutableMapOf() }[index] = edit
@@ -132,7 +157,10 @@ class OcrViewModel(private val app: Application) : AndroidViewModel(app) {
                         withPdf { pdf ->
                             for (i in 0 until pdf.pageCount) {
                                 pdf.openPage(i).use { source ->
-                                    val bitmap = paintEdits(render(source), lines[i].orEmpty(), edits[i].orEmpty())
+                                    val bitmap = paintEdits(
+                                        render(source), lines[i].orEmpty(), edits[i].orEmpty(),
+                                        2000f / maxOf(source.width, source.height), ::typeface
+                                    )
                                     val info = PdfDocument.PageInfo.Builder(source.width, source.height, i + 1).create()
                                     val target = document.startPage(info)
                                     target.canvas.drawBitmap(
