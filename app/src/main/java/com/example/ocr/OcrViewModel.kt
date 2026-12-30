@@ -32,6 +32,10 @@ class OcrViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
 
     private var original: Bitmap? = null
+    private val past = mutableStateListOf<Pair<Int, Map<Int, Edit>>>()
+    private val future = mutableStateListOf<Pair<Int, Map<Int, Edit>>>()
+    val canUndo get() = past.isNotEmpty()
+    val canRedo get() = future.isNotEmpty()
     private val lines = mutableMapOf<Int, List<Line>>()
     private val edits = mutableMapOf<Int, MutableMap<Int, Edit>>()
     private val pdfFile = File(app.cacheDir, "input.pdf")
@@ -62,6 +66,8 @@ class OcrViewModel(private val app: Application) : AndroidViewModel(app) {
         original = null
         lines.clear()
         edits.clear()
+        past.clear()
+        future.clear()
         page = 0
         pageCount = 1
         isPdf = app.contentResolver.getType(uri) == "application/pdf"
@@ -137,13 +143,38 @@ class OcrViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun typeface(edit: Edit) = Fonts.load(app, edit.font, edit.bold)
 
     fun apply(index: Int, edit: Edit) = task {
+        record()
         edits.getOrPut(page) { mutableMapOf() }[index] = edit
         refresh()
     }
 
-    fun undo(index: Int) = task {
-        edits[page]?.remove(index)
+    fun restore(index: Int) = task {
+        if (edits[page]?.containsKey(index) == true) {
+            record()
+            edits[page]?.remove(index)
+        }
         refresh()
+    }
+
+    fun undo() = travel(past, future)
+
+    fun redo() = travel(future, past)
+
+    private fun record() {
+        past.add(page to edits[page].orEmpty().toMap())
+        future.clear()
+    }
+
+    private fun travel(
+        from: MutableList<Pair<Int, Map<Int, Edit>>>,
+        to: MutableList<Pair<Int, Map<Int, Edit>>>
+    ) = task {
+        if (from.isNotEmpty()) {
+            val (target, saved) = from.removeAt(from.lastIndex)
+            to.add(target to edits[target].orEmpty().toMap())
+            edits[target] = saved.toMutableMap()
+            if (target != page) load(target) else refresh()
+        }
     }
 
     fun save(uri: Uri) = task {

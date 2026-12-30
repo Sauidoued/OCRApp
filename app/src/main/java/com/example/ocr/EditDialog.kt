@@ -17,8 +17,11 @@ private val colors = listOf(
 )
 
 @Composable
-fun EditDialog(vm: OcrViewModel, index: Int, onClose: () -> Unit) {
-    var edit by remember { mutableStateOf(vm.editOf(index)) }
+fun EditDialog(
+    vm: OcrViewModel, index: Int, initial: Edit,
+    onPipette: (Edit) -> Unit, onClose: () -> Unit
+) {
+    var edit by remember { mutableStateOf(initial) }
     var hex by remember { mutableStateOf(edit.color?.let { "%06X".format(it and 0xFFFFFF) } ?: "") }
     var fonts by remember { mutableStateOf(vm.fontNames()) }
     val importer = rememberLauncherForActivityResult(OpenDocument()) { uri ->
@@ -48,6 +51,7 @@ fun EditDialog(vm: OcrViewModel, index: Int, onClose: () -> Unit) {
                     FilterChip(edit.italic, { edit = edit.copy(italic = !edit.italic) }, { Text("Italique") })
                     FilterChip(edit.color == null, { pickColor("") }, { Text("Couleur auto") })
                 }
+                OutlinedButton({ onPipette(edit) }) { Text("✎ Pipette : prendre une couleur du document") }
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -65,7 +69,7 @@ fun EditDialog(vm: OcrViewModel, index: Int, onClose: () -> Unit) {
             }
         },
         confirmButton = { TextButton({ vm.apply(index, edit); onClose() }) { Text("Appliquer") } },
-        dismissButton = { TextButton({ vm.undo(index); onClose() }) { Text("Rétablir l’original") } }
+        dismissButton = { TextButton({ vm.restore(index); onClose() }) { Text("Rétablir l’original") } }
     )
 }
 

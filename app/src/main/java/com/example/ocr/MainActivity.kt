@@ -38,6 +38,8 @@ class MainActivity : ComponentActivity() {
 fun EditorScreen(vm: OcrViewModel = viewModel()) {
     val context = LocalContext.current
     var selected by remember { mutableStateOf(-1) }
+    var draft by remember { mutableStateOf<Edit?>(null) }
+    var picking by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(OpenDocument()) { it?.let(vm::open) }
     val savePdf = rememberLauncherForActivityResult(CreateDocument("application/pdf")) { it?.let(vm::save) }
     val savePng = rememberLauncherForActivityResult(CreateDocument("image/png")) { it?.let(vm::save) }
@@ -46,7 +48,7 @@ fun EditorScreen(vm: OcrViewModel = viewModel()) {
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !vm.busy, onClick = { picker.launch(arrayOf("image/*", "application/pdf")) }) {
+                Button(enabled = !vm.busy && !picking, onClick = { picker.launch(arrayOf("image/*", "application/pdf")) }) {
                     Text("Ouvrir")
                 }
                 Button(enabled = !vm.busy && bitmap != null, onClick = {
@@ -57,7 +59,19 @@ fun EditorScreen(vm: OcrViewModel = viewModel()) {
                         .setPrimaryClip(ClipData.newPlainText("OCR", vm.pageText))
                 }) { Text("Copier") }
             }
-            Text(vm.status)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = vm.canUndo && !vm.busy && !picking, onClick = vm::undo) {
+                    Text("↶", style = MaterialTheme.typography.headlineMedium)
+                }
+                TextButton(enabled = vm.canRedo && !vm.busy && !picking, onClick = vm::redo) {
+                    Text("↷", style = MaterialTheme.typography.headlineMedium)
+                }
+                Text(
+                    if (picking) "Pipette : touchez la couleur voulue (zoomez pour viser)" else vm.status,
+                    Modifier.weight(1f)
+                )
+                if (picking) TextButton({ picking = false }) { Text("Annuler") }
+            }
             if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
 
             // Le zoom est conservé après une modification, réinitialisé au changement de page
@@ -93,7 +107,15 @@ fun EditorScreen(vm: OcrViewModel = viewModel()) {
                         .pointerInput(bitmap) {
                             detectTapGestures { tap ->
                                 val ratio = bitmap.width.toFloat() / size.width
-                                if (!vm.busy) selected = vm.lineAt((tap.x * ratio).toInt(), (tap.y * ratio).toInt())
+                                val x = (tap.x * ratio).toInt().coerceIn(0, bitmap.width - 1)
+                                val y = (tap.y * ratio).toInt().coerceIn(0, bitmap.height - 1)
+                                if (picking) {
+                                    draft = draft?.copy(color = bitmap.getPixel(x, y))
+                                    picking = false
+                                } else if (!vm.busy) {
+                                    selected = vm.lineAt(x, y)
+                                    draft = if (selected >= 0) vm.editOf(selected) else null
+                                }
                             }
                         }
                 )
@@ -104,14 +126,19 @@ fun EditorScreen(vm: OcrViewModel = viewModel()) {
             }
 
             if (vm.isPdf && bitmap != null) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(enabled = !vm.busy && vm.page > 0, onClick = { vm.goTo(vm.page - 1) }) { Text("‹") }
+                OutlinedButton(enabled = !vm.busy && !picking && vm.page > 0, onClick = { vm.goTo(vm.page - 1); picking = false }) { Text("‹") }
                 Text("Page ${vm.page + 1} / ${vm.pageCount}")
-                OutlinedButton(enabled = !vm.busy && vm.page < vm.pageCount - 1, onClick = { vm.goTo(vm.page + 1) }) {
+                OutlinedButton(enabled = !vm.busy && !picking && vm.page < vm.pageCount - 1, onClick = { vm.goTo(vm.page + 1); picking = false }) {
                     Text("›")
                 }
             }
         }
     }
 
-    if (selected >= 0) EditDialog(vm, selected) { selected = -1 }
+    val current = draft
+    if (selected >= 0 && current != null && !picking) EditDialog(
+        vm, selected, current,
+        onPipette = { draft = it; picking = true },
+        onClose = { selected = -1; draft = null }
+    )
 }
