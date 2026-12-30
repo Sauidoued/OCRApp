@@ -1,9 +1,10 @@
 package com.example.ocr
 
 import android.app.Application
-import android.graphics.Bitmap
-import android.graphics.Color
+import android.graphics.*
+import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.*
@@ -16,30 +17,36 @@ import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.tasks.await
 
-class OcrViewModel(app: Application) : AndroidViewModel(app) {
-    var text by mutableStateOf("")
+class OcrViewModel(private val app: Application) : AndroidViewModel(app) {
+    var preview by mutableStateOf<Bitmap?>(null)
+        private set
     var status by mutableStateOf("Choisissez une image ou un PDF")
         private set
     var busy by mutableStateOf(false)
         private set
+    var isPdf by mutableStateOf(false)
+        private set
+    var page by mutableStateOf(0)
+        private set
+    var pageCount by mutableStateOf(1)
+        private set
 
+    private var original: Bitmap? = null
+    private val lines = mutableMapOf<Int, List<Line>>()
+    private val edits = mutableMapOf<Int, MutableMap<Int, Edit>>()
+    private val pdfFile = File(app.cacheDir, "input.pdf")
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    fun process(uri: Uri) {
+    val pageText get() = lines[page].orEmpty()
+        .mapIndexed { i, l -> edits[page]?.get(i)?.text ?: l.text }.joinToString("\n")
+
+    private fun task(block: suspend () -> Unit) {
         if (busy) return
         busy = true
-        text = ""
-        status = "Analyse en cours…"
+        status = "Traitement…"
         viewModelScope.launch {
             try {
-                val context = getApplication<Application>()
-                if (context.contentResolver.getType(uri) == "application/pdf") {
-                    readPdf(uri)
-                } else {
-                    val image = withContext(Dispatchers.IO) { InputImage.fromFilePath(context, uri) }
-                    text = recognizer.process(image).await().text
-                }
-                status = if (text.isBlank()) "Aucun texte détecté" else "Terminé"
+                block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -50,43 +57,140 @@ class OcrViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun readPdf(uri: Uri) {
-        val context = getApplication<Application>()
-        // Copie locale : PdfRenderer exige un fichier « seekable »
-        val file = File(context.cacheDir, "input.pdf")
-        try {
+    fun open(uri: Uri) = task {
+        preview = null
+        original = null
+        lines.clear()
+        edits.clear()
+        page = 0
+        pageCount = 1
+        isPdf = app.contentResolver.getType(uri) == "application/pdf"
+        if (isPdf) {
             withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)!!.use { input ->
-                    file.outputStream().use { input.copyTo(it) }
+                app.contentResolver.openInputStream(uri)!!.use { input ->
+                    pdfFile.outputStream().use { input.copyTo(it) }
                 }
             }
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                PdfRenderer(fd).use { pdf ->
-                    for (i in 0 until pdf.pageCount) {
-                        status = "Page ${i + 1} / ${pdf.pageCount}"
-                        val bitmap = withContext(Dispatchers.Default) { render(pdf, i) }
-                        val result = recognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
-                        text += "--- Page ${i + 1} ---\n${result.text}\n\n"
-                        bitmap.recycle()
-                    }
-                }
-            }
-        } finally {
-            file.delete()
+            load(0)
+        } else {
+            show(withContext(Dispatchers.IO) { decode(uri) })
         }
     }
 
-    private fun render(pdf: PdfRenderer, index: Int): Bitmap =
-        pdf.openPage(index).use { page ->
-            val scale = 2500f / maxOf(page.width, page.height)
-            val bitmap = Bitmap.createBitmap(
-                (page.width * scale).toInt().coerceAtLeast(1),
-                (page.height * scale).toInt().coerceAtLeast(1),
-                Bitmap.Config.ARGB_8888
-            )
-            bitmap.eraseColor(Color.WHITE)
-            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            bitmap
+    fun goTo(index: Int) = task { load(index) }
+
+    private suspend fun load(index: Int) {
+        val bitmap = withContext(Dispatchers.IO) {
+            withPdf { pdf ->
+                pageCount = pdf.pageCount
+                pdf.openPage(index).use { render(it) }
+            }
+        }
+        page = index
+        show(bitmap)
+    }
+
+    private suspend fun show(bitmap: Bitmap) {
+        original = bitmap
+        val found = lines[page] ?: recognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
+            .textBlocks.flatMap { it.lines }
+            .mapNotNull { l -> l.boundingBox?.let { Line(l.text, it) } }
+        lines[page] = found
+        refresh()
+    }
+
+    private suspend fun refresh() {
+        val source = original ?: return
+        preview = withContext(Dispatchers.Default) {
+            paintEdits(source, lines[page].orEmpty(), edits[page].orEmpty())
+        }
+        status = if (pageText.isBlank()) "Aucun texte détecté" else "Touchez une ligne pour la modifier"
+    }
+
+    fun lineAt(x: Int, y: Int) = lines[page].orEmpty().indexOfFirst { it.box.contains(x, y) }
+
+    fun editOf(index: Int) = edits[page]?.get(index) ?: Edit(lines[page]!![index].text, 0, false)
+
+    fun apply(index: Int, edit: Edit) = task {
+        edits.getOrPut(page) { mutableMapOf() }[index] = edit
+        refresh()
+    }
+
+    fun undo(index: Int) = task {
+        edits[page]?.remove(index)
+        refresh()
+    }
+
+    fun save(uri: Uri) = task {
+        withContext(Dispatchers.IO) {
+            app.contentResolver.openOutputStream(uri)!!.use { out ->
+                if (!isPdf) {
+                    preview!!.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } else {
+                    val document = PdfDocument()
+                    try {
+                        withPdf { pdf ->
+                            for (i in 0 until pdf.pageCount) {
+                                pdf.openPage(i).use { source ->
+                                    val bitmap = paintEdits(render(source), lines[i].orEmpty(), edits[i].orEmpty())
+                                    val info = PdfDocument.PageInfo.Builder(source.width, source.height, i + 1).create()
+                                    val target = document.startPage(info)
+                                    target.canvas.drawBitmap(
+                                        bitmap, null, Rect(0, 0, source.width, source.height),
+                                        Paint(Paint.FILTER_BITMAP_FLAG)
+                                    )
+                                    document.finishPage(target)
+                                }
+                            }
+                        }
+                        document.writeTo(out)
+                    } finally {
+                        document.close()
+                    }
+                }
+            }
+        }
+        status = "Document enregistré"
+    }
+
+    private fun <T> withPdf(block: (PdfRenderer) -> T): T =
+        ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            PdfRenderer(fd).use(block)
+        }
+
+    private fun render(page: PdfRenderer.Page): Bitmap {
+        val scale = 2000f / maxOf(page.width, page.height)
+        val bitmap = Bitmap.createBitmap(
+            (page.width * scale).toInt().coerceAtLeast(1),
+            (page.height * scale).toInt().coerceAtLeast(1),
+            Bitmap.Config.ARGB_8888
+        )
+        bitmap.eraseColor(Color.WHITE)
+        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        return bitmap
+    }
+
+    private fun decode(uri: Uri): Bitmap {
+        fun stream() = app.contentResolver.openInputStream(uri)!!
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        stream().use { BitmapFactory.decodeStream(it, null, options) }
+        var sample = 1
+        while (maxOf(options.outWidth, options.outHeight) / sample > 4096) sample *= 2
+        options.inJustDecodeBounds = false
+        options.inSampleSize = sample
+        val bitmap = stream().use { BitmapFactory.decodeStream(it, null, options) }!!
+        val degrees = stream().use { ExifInterface(it).rotationDegrees() }
+        if (degrees == 0f) return bitmap
+        val matrix = Matrix().apply { postRotate(degrees) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    private fun ExifInterface.rotationDegrees() =
+        when (getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
         }
 
     override fun onCleared() = recognizer.close()
